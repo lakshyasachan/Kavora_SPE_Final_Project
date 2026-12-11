@@ -1,0 +1,25 @@
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+*.db
+models/
+reports/
+
+# secrets - never commit
+.env
+jenkins/.env
+jenkins/kubeconfig
+ansible/.secrets/
+*.pem
+
+# editors / os
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Personal Claude Code settings
+.claude/settings.local.json
