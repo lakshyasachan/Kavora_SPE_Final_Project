@@ -1,0 +1,69 @@
+# MLOps controller: drift detection, retraining, champion/challenger promotion
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kavora-monitor
+  namespace: {{ kavora_namespace }}
+  labels: { app: kavora-monitor, app.kubernetes.io/part-of: kavora }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }   # exactly one controller at a time
+  selector:
+    matchLabels: { app: kavora-monitor }
+  template:
+    metadata:
+      labels: { app: kavora-monitor }
+      annotations:
+        kavora/build: "{{ build_number }}"
+    spec:
+      serviceAccountName: kavora
+      containers:
+        - name: monitor
+          image: {{ kavora_image }}
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "kavora.monitor"]
+          envFrom:
+            - configMapRef: { name: kavora-config }
+          env:
+            - { name: KAVORA_SERVICE, value: kavora-monitor }
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 768Mi }
+{% if deploy_simulator | bool %}
+---
+# Synthetic card-network traffic (controlled live from the dashboard)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kavora-simulator
+  namespace: {{ kavora_namespace }}
+  labels: { app: kavora-simulator, app.kubernetes.io/part-of: kavora }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: kavora-simulator }
+  template:
+    metadata:
+      labels: { app: kavora-simulator }
+      annotations:
+        kavora/build: "{{ build_number }}"
+    spec:
+      containers:
+        - name: simulator
+          image: {{ kavora_image }}
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "kavora.simulator"]
+          envFrom:
+            - configMapRef: { name: kavora-config }
+          env:
+            - { name: KAVORA_SERVICE, value: kavora-simulator }
+            - { name: KAVORA_API_URL, value: "http://kavora-api.{{ kavora_namespace }}.svc.cluster.local:8000" }
+            - { name: VAULT_AUTH_METHOD, value: none }
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          resources:
+            requests: { cpu: 100m, memory: 96Mi }
+            limits: { cpu: "1", memory: 256Mi }
+{% endif %}

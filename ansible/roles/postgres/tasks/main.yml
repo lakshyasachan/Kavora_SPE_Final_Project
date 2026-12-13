@@ -1,0 +1,25 @@
+---
+- name: Deploy PostgreSQL (password injected from Vault by an init container)
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    template: postgres.yaml.j2
+
+- name: Wait for PostgreSQL to be ready
+  ansible.builtin.command: kubectl -n {{ kavora_namespace }} rollout status statefulset/postgres --timeout=300s
+  changed_when: false
+
+# Vault is the source of truth: if the password in Vault changed (rotation, or a
+# fresh controller generated new secrets) the database is brought in line.
+# The statement is streamed over stdin (local socket), never on a command line.
+- name: Sync the database password with Vault (supports rotation)
+  ansible.builtin.command:
+    argv: [kubectl, -n, "{{ kavora_namespace }}", exec, -i, postgres-0, -c, postgres, --,
+           psql, -v, ON_ERROR_STOP=1, -q, -U, kavora, -d, kavora]
+    stdin: "ALTER USER kavora WITH PASSWORD '{{ db_password }}';"
+  register: pg_sync
+  retries: 10
+  delay: 3
+  until: pg_sync.rc == 0
+  no_log: true
+  changed_when: true

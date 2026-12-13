@@ -1,0 +1,91 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kavora-db
+  namespace: {{ kavora_namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: {{ kavora_namespace }}
+spec:
+  selector: { app: postgres }
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: {{ kavora_namespace }}
+  labels: { app: postgres, app.kubernetes.io/part-of: kavora }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: { app: postgres }
+  template:
+    metadata:
+      labels: { app: postgres }
+    spec:
+      serviceAccountName: kavora-db
+      initContainers:
+        # Logs in to Vault with the pod's ServiceAccount token and writes the
+        # database password to an in-memory volume - no password in any manifest.
+        - name: vault-secrets
+          image: {{ vault_image }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              JWT=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+              until TOKEN=$(vault write -field=token auth/kubernetes/login role=kavora jwt="$JWT" 2>/dev/null); do
+                echo "waiting for vault..."; sleep 3
+              done
+              VAULT_TOKEN="$TOKEN" vault kv get -field=password secret/kavora/database > /vault/secrets/db-password
+              chmod 0444 /vault/secrets/db-password
+              echo "database password fetched from Vault"
+          env:
+            - name: VAULT_ADDR
+              value: http://vault.{{ vault_namespace }}.svc.cluster.local:8200
+            - name: SKIP_SETCAP
+              value: "true"
+          volumeMounts:
+            - { name: vault-secrets, mountPath: /vault/secrets }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+      containers:
+        - name: postgres
+          image: {{ postgres_image }}
+          env:
+            - { name: POSTGRES_USER, value: kavora }
+            - { name: POSTGRES_DB, value: kavora }
+            - { name: POSTGRES_PASSWORD_FILE, value: /vault/secrets/db-password }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "kavora", "-d", "kavora"] }
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { cpu: 500m, memory: 320Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: vault-secrets, mountPath: /vault/secrets, readOnly: true }
+      volumes:
+        - name: vault-secrets
+          emptyDir: { medium: Memory }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ postgres_storage }}

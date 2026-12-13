@@ -1,0 +1,115 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kavora-api
+  namespace: {{ kavora_namespace }}
+  labels: { app: kavora-api, app.kubernetes.io/part-of: kavora }
+spec:
+  # replicas are owned by the HorizontalPodAutoscaler
+  revisionHistoryLimit: 5
+  minReadySeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0        # zero-downtime: old pods serve until new ones are ready
+  selector:
+    matchLabels: { app: kavora-api }
+  template:
+    metadata:
+      labels: { app: kavora-api }
+      annotations:
+        kavora/build: "{{ build_number }}"
+        kavora/commit: "{{ git_commit }}"
+    spec:
+      serviceAccountName: kavora
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: api
+          image: {{ kavora_image }}
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: { name: kavora-config }
+          env:
+            - name: KAVORA_SERVICE
+              value: kavora-api
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          ports:
+            - containerPort: 8000
+              name: http
+          # Probes hit async, I/O-free endpoints and tolerate CPU saturation:
+          # a busy pod must never be mistaken for a dead one.
+          startupProbe:            # waits for Vault + PostgreSQL on first boot
+            httpGet: { path: /health/live, port: 8000 }
+            periodSeconds: 3
+            timeoutSeconds: 3
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health/ready, port: 8000 }
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /health/live, port: 8000 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          lifecycle:
+            preStop:               # let the Service stop routing before shutdown
+              exec: { command: ["sleep", "5"] }
+          resources: {{ api_resources | to_json }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kavora-api
+  namespace: {{ kavora_namespace }}
+  labels: { app: kavora-api }
+spec:
+  type: NodePort
+  selector: { app: kavora-api }
+  ports:
+    - port: 8000
+      targetPort: 8000
+      nodePort: {{ api_node_port }}
+      name: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kavora-api
+  namespace: {{ kavora_namespace }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: kavora-api }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: kavora-api
+  namespace: {{ kavora_namespace }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: kavora-api
+  minReplicas: {{ hpa_min_replicas }}
+  maxReplicas: {{ hpa_max_replicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ hpa_cpu_target }}
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - { type: Pods, value: 2, periodSeconds: 15 }
+    scaleDown:
+      stabilizationWindowSeconds: 60
+      policies:
+        - { type: Pods, value: 1, periodSeconds: 30 }

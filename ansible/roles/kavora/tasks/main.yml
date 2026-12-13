@@ -1,0 +1,52 @@
+---
+- name: Show release being deployed
+  ansible.builtin.debug:
+    msg: "Deploying {{ kavora_image }} (build {{ build_number }}, commit {{ git_commit }})"
+
+- name: Apply ServiceAccount and configuration
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    template: base.yaml.j2
+
+- name: Apply fraud API (Deployment, Service, PodDisruptionBudget, HPA)
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    template: api.yaml.j2
+
+- name: Apply MLOps monitor and traffic simulator
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    template: workers.yaml.j2
+
+- name: Remove the simulator when disabled
+  kubernetes.core.k8s:
+    state: absent
+    kind: Deployment
+    namespace: "{{ kavora_namespace }}"
+    name: kavora-simulator
+  when: not (deploy_simulator | bool)
+
+- name: Wait for the zero-downtime rolling update of the API
+  ansible.builtin.command: kubectl -n {{ kavora_namespace }} rollout status deployment/kavora-api --timeout=600s
+  changed_when: false
+
+- name: Wait for the MLOps monitor
+  ansible.builtin.command: kubectl -n {{ kavora_namespace }} rollout status deployment/kavora-monitor --timeout=300s
+  changed_when: false
+
+- name: In-cluster health check of the new release
+  ansible.builtin.command: >-
+    kubectl -n {{ kavora_namespace }} exec deploy/kavora-api --
+    python -c "import urllib.request,json;print(json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/v1/info')))"
+  register: info
+  retries: 10
+  delay: 3
+  until: info.rc == 0
+  changed_when: false
+
+- name: Release summary
+  ansible.builtin.debug:
+    msg: "{{ info.stdout }}"
