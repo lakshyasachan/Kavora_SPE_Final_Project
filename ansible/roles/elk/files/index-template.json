@@ -1,0 +1,31 @@
+{
+  "index_patterns": ["kavora-logs-*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "index.mapping.total_fields.limit": 2000
+    },
+    "mappings": {
+      "dynamic_templates": [
+        { "message_as_text": { "match": "message", "mapping": { "type": "text" } } },
+        { "exception_as_text": { "match": "exception", "mapping": { "type": "text" } } },
+        { "strings_as_keyword": { "match_mapping_type": "string", "mapping": { "type": "keyword", "ignore_above": 512 } } }
+      ],
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "fraud_probability": { "type": "float" },
+        "latency_ms": { "type": "float" },
+        "duration_ms": { "type": "float" },
+        "amount": { "type": "float" },
+        "max_psi": { "type": "float" },
+        "live_recall": { "type": "float" },
+        "live_precision": { "type": "float" },
+        "is_fraud": { "type": "boolean" },
+        "model_version": { "type": "integer" },
+        "details": { "type": "object", "enabled": false }
+      }
+    }
+  }
+}

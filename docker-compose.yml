@@ -1,0 +1,142 @@
+# ---------------------------------------------------------------------------
+# Kavora - local development stack (Docker Compose)
+#
+#   docker compose up -d --build                 # app + postgres + vault
+#   docker compose --profile elk up -d --build   # ... plus Elasticsearch, Logstash, Kibana
+#
+#   dashboard  http://localhost:8000      Kibana  http://localhost:5601
+#   Vault UI   http://localhost:8200  (token: value of VAULT_DEV_TOKEN, default "root")
+#
+# Production runs on Kubernetes (see ansible/); this file mirrors the same
+# architecture for fast local iteration. Values below are local-only defaults.
+# ---------------------------------------------------------------------------
+name: kavora
+
+x-kavora-env: &kavora-env
+  VAULT_ADDR: http://vault:8200
+  VAULT_AUTH_METHOD: token
+  VAULT_TOKEN: ${VAULT_DEV_TOKEN:-root}
+  LOGSTASH_HOST: logstash
+  LOGSTASH_PORT: "5000"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: kavora
+      POSTGRES_DB: kavora
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-kavora-local-only}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kavora"]
+      interval: 5s
+      retries: 20
+
+  vault:
+    image: hashicorp/vault:1.17
+    cap_add: [IPC_LOCK]
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_DEV_TOKEN:-root}
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    ports: ["8200:8200"]
+    healthcheck:
+      test: ["CMD", "vault", "status", "-address=http://127.0.0.1:8200"]
+      interval: 5s
+      retries: 20
+
+  vault-init:  # seeds the secrets the services read at start-up
+    image: hashicorp/vault:1.17
+    depends_on:
+      vault: { condition: service_healthy }
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: ${VAULT_DEV_TOKEN:-root}
+      DB_PASSWORD: ${DB_PASSWORD:-kavora-local-only}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-local-admin-token}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        vault kv put secret/kavora/database username=kavora password="$$DB_PASSWORD" host=postgres port=5432 dbname=kavora
+        vault kv put secret/kavora/api admin_token="$$ADMIN_TOKEN"
+        echo "vault seeded"
+
+  api:
+    build: { context: ., target: runtime }
+    image: kavora:local
+    environment:
+      <<: *kavora-env
+      KAVORA_SERVICE: kavora-api
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      vault-init: { condition: service_completed_successfully }
+
+  monitor:
+    image: kavora:local
+    command: ["python", "-m", "kavora.monitor"]
+    environment:
+      <<: *kavora-env
+      KAVORA_SERVICE: kavora-monitor
+    depends_on:
+      api: { condition: service_healthy }
+
+  simulator:
+    image: kavora:local
+    command: ["python", "-m", "kavora.simulator"]
+    environment:
+      <<: *kavora-env
+      KAVORA_SERVICE: kavora-simulator
+      KAVORA_API_URL: http://api:8000
+    depends_on:
+      api: { condition: service_healthy }
+
+  # ----------------------------------------------------------------- ELK (profile: elk)
+  elasticsearch:
+    profiles: [elk]
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      ES_JAVA_OPTS: -Xms384m -Xmx384m
+    ports: ["9200:9200"]
+    volumes: [esdata:/usr/share/elasticsearch/data]
+    mem_limit: 1g
+
+  logstash:
+    profiles: [elk]
+    image: docker.elastic.co/logstash/logstash:8.13.4
+    environment:
+      LS_JAVA_OPTS: -Xms256m -Xmx256m
+      PIPELINE_WORKERS: "1"
+      PIPELINE_ECS_COMPATIBILITY: disabled
+      XPACK_MONITORING_ENABLED: "false"
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+    volumes:
+      - ./ansible/roles/elk/files/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+    depends_on: [elasticsearch]
+    mem_limit: 768m
+
+  kibana:
+    profiles: [elk]
+    image: docker.elastic.co/kibana/kibana:8.13.4
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+      NODE_OPTIONS: --max-old-space-size=512
+      TELEMETRY_OPTIN: "false"
+    ports: ["5601:5601"]
+    depends_on: [elasticsearch]
+    mem_limit: 1g
+
+  kibana-setup:
+    profiles: [elk]
+    image: curlimages/curl:8.10.1
+    entrypoint: ["/bin/sh", "/setup/kibana-setup.sh"]
+    volumes:
+      - ./ansible/roles/elk/files:/setup:ro
+    depends_on: [kibana]
+
+volumes:
+  pgdata:
+  esdata:
