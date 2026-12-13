@@ -1,0 +1,86 @@
+---
+- name: Deploy HashiCorp Vault
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    template: vault.yaml.j2
+
+- name: Wait for Vault to be ready
+  ansible.builtin.command: kubectl -n {{ vault_namespace }} rollout status deployment/vault --timeout=300s
+  changed_when: false
+
+- name: Wait for the Vault API inside the pod
+  ansible.builtin.command: kubectl -n {{ vault_namespace }} exec deploy/vault -- vault status
+  register: vault_status
+  retries: 20
+  delay: 3
+  until: vault_status.rc == 0
+  changed_when: false
+
+- name: Enable the Kubernetes auth method
+  ansible.builtin.command: kubectl -n {{ vault_namespace }} exec deploy/vault -- vault auth enable kubernetes
+  register: auth_enable
+  changed_when: auth_enable.rc == 0
+  failed_when: auth_enable.rc != 0 and 'already in use' not in auth_enable.stderr
+
+- name: Configure Kubernetes auth (Vault verifies pod ServiceAccount tokens)
+  ansible.builtin.command: >-
+    kubectl -n {{ vault_namespace }} exec deploy/vault --
+    vault write auth/kubernetes/config kubernetes_host=https://kubernetes.default.svc:443
+  changed_when: true
+
+- name: Write the least-privilege 'kavora' policy
+  ansible.builtin.command:
+    argv: [kubectl, -n, "{{ vault_namespace }}", exec, -i, deploy/vault, --, vault, policy, write, kavora, "-"]
+    stdin: "{{ lookup('template', 'kavora-policy.hcl.j2') }}"
+  changed_when: true
+
+- name: Bind the policy to the Kavora ServiceAccounts
+  ansible.builtin.command: >-
+    kubectl -n {{ vault_namespace }} exec deploy/vault --
+    vault write auth/kubernetes/role/kavora
+    bound_service_account_names=kavora,kavora-db
+    bound_service_account_namespaces={{ kavora_namespace }}
+    policies=kavora ttl=1h
+  changed_when: true
+
+- name: Store database credentials in Vault (password streamed via stdin, never on a command line)
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - -n
+      - "{{ vault_namespace }}"
+      - exec
+      - -i
+      - deploy/vault
+      - --
+      - vault
+      - kv
+      - put
+      - secret/kavora/database
+      - username=kavora
+      - password=-
+      - host=postgres.{{ kavora_namespace }}.svc.cluster.local
+      - port=5432
+      - dbname=kavora
+    stdin: "{{ db_password }}"
+    stdin_add_newline: false
+  no_log: true
+  changed_when: true
+
+- name: Store the operator admin token in Vault
+  ansible.builtin.command:
+    argv: [kubectl, -n, "{{ vault_namespace }}", exec, -i, deploy/vault, --, vault, kv, put, secret/kavora/api, "admin_token=-"]
+    stdin: "{{ admin_token }}"
+    stdin_add_newline: false
+  no_log: true
+  changed_when: true
+
+- name: List secrets now held by Vault
+  ansible.builtin.command: kubectl -n {{ vault_namespace }} exec deploy/vault -- vault kv list secret/kavora
+  register: vault_list
+  changed_when: false
+
+- name: Vault summary
+  ansible.builtin.debug:
+    msg: "Vault secrets under secret/kavora: {{ vault_list.stdout_lines[2:] | default([]) | join(', ') }}"

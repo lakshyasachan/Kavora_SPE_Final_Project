@@ -1,0 +1,4 @@
+# Least privilege: Kavora workloads may only read their own secrets.
+path "secret/data/kavora/*" {
+  capabilities = ["read"]
+}

@@ -1,0 +1,44 @@
+---
+# ----------------------------------------------------------------- release
+dockerhub_user: "{{ lookup('env', 'DOCKERHUB_USER') | default('kavora', true) }}"
+kavora_image: "{{ lookup('env', 'KAVORA_IMAGE') | default('docker.io/' ~ dockerhub_user ~ '/kavora:latest', true) }}"
+build_number: "{{ lookup('env', 'BUILD_NUMBER') | default('manual', true) }}"
+git_commit: "{{ lookup('env', 'GIT_COMMIT') | default('unknown', true) }}"
+
+# ----------------------------------------------------------------- namespaces
+kavora_namespace: kavora
+vault_namespace: vault
+logging_namespace: logging
+
+# ----------------------------------------------------------------- secrets
+# Generated once on the controller and pushed into HashiCorp Vault; they are
+# never committed to git nor written into Kubernetes manifests.
+secrets_dir: "{{ lookup('env', 'KAVORA_SECRETS_DIR') | default(playbook_dir ~ '/.secrets', true) }}"
+vault_root_token: "{{ lookup('password', secrets_dir ~ '/vault_root_token chars=ascii_letters,digits length=32') }}"
+db_password: "{{ lookup('password', secrets_dir ~ '/db_password chars=ascii_letters,digits length=24') }}"
+admin_token: "{{ lookup('password', secrets_dir ~ '/admin_token chars=ascii_letters,digits length=20') }}"
+
+vault_image: hashicorp/vault:1.17
+vault_node_port: 30820
+
+# ----------------------------------------------------------------- database
+postgres_image: postgres:16-alpine
+postgres_storage: 1Gi
+
+# ----------------------------------------------------------------- application
+api_node_port: 30080
+hpa_min_replicas: 2
+hpa_max_replicas: 5
+hpa_cpu_target: 60
+api_resources:
+  requests: { cpu: 200m, memory: 200Mi }
+  limits: { cpu: 600m, memory: 400Mi }
+deploy_simulator: true
+simulator_default_rate: 8
+
+# ----------------------------------------------------------------- logging (ELK)
+deploy_elk: true
+elk_version: 8.13.4
+elasticsearch_heap: 384m
+logstash_heap: 256m
+kibana_node_port: 30601

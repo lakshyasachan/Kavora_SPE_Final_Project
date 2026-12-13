@@ -1,0 +1,21 @@
+---
+# Kavora platform playbook - converges the whole Kubernetes environment.
+#
+#   ansible-playbook site.yml -e kavora_image=user/kavora:42-abc123   # everything
+#   ansible-playbook site.yml --tags app -e kavora_image=...            # application only
+#
+# Roles:
+#   common    namespaces + cluster pre-flight checks
+#   vault     HashiCorp Vault, Kubernetes auth, policies, application secrets
+#   postgres  database whose password is injected from Vault (init container)
+#   elk       Elasticsearch, Logstash, Kibana + dashboard import
+#   kavora    fraud API (rolling update + HPA), MLOps monitor, traffic simulator
+- name: Deploy Kavora fraud-detection platform to Kubernetes
+  hosts: k8s-controller
+  gather_facts: false
+  roles:
+    - { role: common, tags: [always] }
+    - { role: vault, tags: [platform, vault] }
+    - { role: postgres, tags: [platform, postgres] }
+    - { role: elk, tags: [platform, elk], when: deploy_elk | bool }
+    - { role: kavora, tags: [app] }

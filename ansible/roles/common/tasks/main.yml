@@ -1,0 +1,41 @@
+---
+- name: Check that the Kubernetes API is reachable
+  kubernetes.core.k8s_cluster_info:
+  register: cluster
+
+- name: Show target cluster
+  ansible.builtin.debug:
+    msg: "Deploying to Kubernetes {{ cluster.version.server.kubernetes.gitVersion | default('unknown') }}"
+
+- name: Ensure namespaces exist
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ item }}"
+        labels:
+          app.kubernetes.io/part-of: kavora
+  loop:
+    - "{{ kavora_namespace }}"
+    - "{{ vault_namespace }}"
+    - "{{ logging_namespace }}"
+
+- name: Look up metrics-server (needed by the Horizontal Pod Autoscaler)
+  kubernetes.core.k8s_info:
+    kind: Deployment
+    namespace: kube-system
+    name: metrics-server
+  register: metrics_server
+
+- name: Warn when metrics-server is missing
+  ansible.builtin.debug:
+    msg: "metrics-server not found - run 'minikube addons enable metrics-server' or the HPA cannot scale"
+  when: metrics_server.resources | length == 0
+
+- name: Ensure the controller-side secrets directory exists (never committed)
+  ansible.builtin.file:
+    path: "{{ secrets_dir }}"
+    state: directory
+    mode: "0700"
