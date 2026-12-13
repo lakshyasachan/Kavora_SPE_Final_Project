@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kavora · Fraud Control Room</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23338ced'/><path d='M10 8v16M10 16l9-8M13 13l7 11' stroke='white' stroke-width='3' fill='none' stroke-linecap='round'/></svg>">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">K</div>
+    <div>
+      <h1>Kavora <span>Fraud Control Room</span></h1>
+      <p class="tagline" id="tagline">Real-time card fraud detection · self-healing MLOps</p>
+    </div>
+  </div>
+  <div class="chips">
+    <span class="chip" id="release-chip" title="Application release currently served">release …</span>
+    <span class="chip chip-model" id="model-chip" title="Champion model in production">model …</span>
+    <span class="chip chip-live" id="live-chip"><span class="dot"></span><span id="live-text">connecting</span></span>
+  </div>
+  <nav class="links">
+    <a id="link-kibana" target="_blank" rel="noopener">Kibana</a>
+    <a id="link-vault" target="_blank" rel="noopener">Vault</a>
+    <a href="/docs" target="_blank" rel="noopener">API docs</a>
+  </nav>
+</header>
+
+<main>
+  <!-- ======================================================= controls -->
+  <section class="panel controls" aria-label="Demo controls">
+    <div class="control-group">
+      <span class="control-label">Traffic scenario</span>
+      <div class="segmented" role="group">
+        <button data-scenario="normal" class="seg">Normal traffic</button>
+        <button data-scenario="drift" class="seg">Inject data drift</button>
+      </div>
+    </div>
+    <div class="control-group">
+      <span class="control-label">Rate <b id="rate-value">8</b> tx/s</span>
+      <input type="range" id="rate" min="0" max="200" step="1" value="8" aria-label="Transactions per second">
+      <div class="quick">
+        <button class="ghost" data-rate="8">8/s</button>
+        <button class="ghost spike" data-rate="80">Traffic spike ×10</button>
+        <button class="ghost" id="pause">Pause</button>
+      </div>
+    </div>
+    <div class="control-group admin">
+      <span class="control-label">Operator actions <small>(token from Vault · secret/kavora/api)</small></span>
+      <div class="admin-row">
+        <input type="password" id="admin-token" placeholder="admin token" autocomplete="off">
+        <button id="btn-retrain">Retrain now</button>
+        <button id="btn-rollback" class="ghost">Rollback model</button>
+      </div>
+      <span class="admin-msg" id="admin-msg" role="status"></span>
+    </div>
+  </section>
+
+  <!-- ======================================================= KPIs -->
+  <section class="kpis" aria-label="Key indicators">
+    <div class="kpi"><span class="kpi-label">Throughput</span><span class="kpi-value" id="k-rps">–</span><span class="kpi-sub">transactions / second</span></div>
+    <div class="kpi"><span class="kpi-label">Fraud alerts</span><span class="kpi-value" id="k-alerts">–</span><span class="kpi-sub" id="k-alerts-sub">last 60 s</span></div>
+    <div class="kpi"><span class="kpi-label">Live recall</span><span class="kpi-value" id="k-recall">–</span><span class="kpi-sub" id="k-recall-sub">fraud caught (labelled)</span></div>
+    <div class="kpi"><span class="kpi-label">Live precision</span><span class="kpi-value" id="k-precision">–</span><span class="kpi-sub">alerts that were fraud</span></div>
+    <div class="kpi"><span class="kpi-label">p95 latency</span><span class="kpi-value" id="k-latency">–</span><span class="kpi-sub" id="k-latency-sub">model scoring</span></div>
+    <div class="kpi"><span class="kpi-label">Serving pods</span><span class="kpi-value" id="k-pods">–</span><span class="kpi-sub">Kubernetes HPA</span></div>
+    <div class="kpi"><span class="kpi-label">Data drift</span><span class="kpi-value" id="k-drift">–</span><span class="kpi-sub" id="k-drift-sub">max PSI vs training data</span></div>
+  </section>
+
+  <!-- ======================================================= charts -->
+  <section class="grid g3">
+    <article class="panel">
+      <header><h2>Throughput</h2><span class="sub">transactions / second · last 10 min</span></header>
+      <div class="chart" id="c-rps"></div>
+    </article>
+    <article class="panel">
+      <header><h2>Fraud alerts</h2><span class="sub">flagged per 15 s · last 10 min</span></header>
+      <div class="chart" id="c-alerts"></div>
+    </article>
+    <article class="panel">
+      <header><h2>Live recall</h2><span class="sub">share of labelled fraud caught · model changes marked</span></header>
+      <div class="chart" id="c-recall"></div>
+    </article>
+  </section>
+
+  <section class="grid g3">
+    <article class="panel">
+      <header><h2>Feature drift</h2><span class="sub">PSI per feature · threshold <b id="psi-threshold">0.20</b></span></header>
+      <div class="bars" id="c-psi"></div>
+    </article>
+    <article class="panel">
+      <header><h2>Pods serving traffic</h2><span class="sub">requests in the last 30 s</span></header>
+      <div class="bars" id="c-pods"></div>
+    </article>
+    <article class="panel">
+      <header><h2>MLOps timeline</h2><span class="sub">drift · retraining · promotions</span></header>
+      <ol class="timeline" id="events"></ol>
+    </article>
+  </section>
+
+  <section class="grid g21">
+    <article class="panel">
+      <header><h2>Live transaction stream</h2><span class="sub">every transaction scored in real time</span></header>
+      <div class="table-wrap">
+        <table class="feed">
+          <thead><tr><th>Time</th><th>Transaction</th><th class="num">Amount</th><th>Merchant</th><th>Fraud score</th><th>Decision</th><th>Truth</th><th>Pod</th><th>Model</th></tr></thead>
+          <tbody id="feed"></tbody>
+        </table>
+      </div>
+    </article>
+    <article class="panel">
+      <header><h2>Fraud alerts &amp; reasons</h2><span class="sub">why the model blocked it</span></header>
+      <ul class="alerts" id="alerts"></ul>
+    </article>
+  </section>
+
+  <section class="grid g21">
+    <article class="panel">
+      <header><h2>Model registry</h2><span class="sub">champion / challenger history · PR-AUC on the gate's evaluation set</span></header>
+      <div class="table-wrap">
+        <table class="registry">
+          <thead><tr><th>Version</th><th>Status</th><th>Origin</th><th class="num">Challenger</th><th class="num">Champion</th><th>Gate decision</th><th>Created</th></tr></thead>
+          <tbody id="registry"></tbody>
+        </table>
+      </div>
+    </article>
+    <article class="panel">
+      <header><h2>Score a transaction</h2><span class="sub">send one transaction to the API</span></header>
+      <div class="tester">
+        <div class="tester-buttons">
+          <button class="ghost" data-sample="safe">Everyday purchase</button>
+          <button class="ghost" data-sample="cnp">Card-not-present theft</button>
+          <button class="ghost" data-sample="skim">Cloned-card skimming</button>
+        </div>
+        <pre id="tester-out" class="tester-out">Pick a sample to see the API response.</pre>
+      </div>
+    </article>
+  </section>
+</main>
+
+<footer class="footer">
+  <span id="footer-info">–</span>
+  <span>Kavora · CSE 816 Software Production Engineering</span>
+</footer>
+
+<div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
