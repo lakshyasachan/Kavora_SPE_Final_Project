@@ -1,0 +1,53 @@
+# ---------------------------------------------------------------------------
+# Kavora delivery platform: Jenkins CI/CD + a gateway into the minikube cluster.
+#   docker compose -f jenkins/docker-compose.yml up -d --build
+#
+#   Jenkins            http://localhost:8080
+#   Kavora dashboard   http://localhost:8000   (-> NodePort 30080, survives rolling updates)
+#   Kibana             http://localhost:5601   (-> NodePort 30601)
+#   Vault UI           http://localhost:8200   (-> NodePort 30820)
+#
+# Both containers join the "minikube" Docker network created by
+# `minikube start --driver=docker`, so they reach the node IP directly.
+# ---------------------------------------------------------------------------
+name: kavora-platform
+
+services:
+  jenkins:
+    build: .
+    image: kavora-jenkins:local
+    container_name: kavora-jenkins
+    user: root                       # needs the host docker socket
+    env_file: .env
+    environment:
+      KUBECONFIG: /kube/config
+      KAVORA_SECRETS_DIR: /var/jenkins_home/kavora-secrets
+    ports:
+      - "8080:8080"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./kubeconfig:/kube/config:ro
+    networks: [minikube, default]
+    restart: unless-stopped
+
+  gateway:
+    image: nginx:1.27-alpine
+    container_name: kavora-gateway
+    environment:
+      MINIKUBE_IP: ${MINIKUBE_IP:-192.168.49.2}
+    ports:
+      - "8000:8000"
+      - "5601:5601"
+      - "8200:8200"
+    volumes:
+      - ./gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
+    networks: [minikube]
+    restart: unless-stopped
+
+networks:
+  minikube:
+    external: true
+
+volumes:
+  jenkins_home:
