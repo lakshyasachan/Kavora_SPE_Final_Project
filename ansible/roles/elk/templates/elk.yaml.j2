@@ -1,0 +1,157 @@
+# ------------------------------------------------------------- Elasticsearch
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elasticsearch
+  namespace: {{ logging_namespace }}
+  labels: { app: elasticsearch, app.kubernetes.io/part-of: kavora }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: elasticsearch }
+  template:
+    metadata:
+      labels: { app: elasticsearch }
+    spec:
+      containers:
+        - name: elasticsearch
+          image: docker.elastic.co/elasticsearch/elasticsearch:{{ elk_version }}
+          env:
+            - { name: discovery.type, value: single-node }
+            - { name: xpack.security.enabled, value: "false" }
+            - { name: xpack.ml.enabled, value: "false" }
+            - { name: cluster.routing.allocation.disk.threshold_enabled, value: "false" }
+            - { name: ES_JAVA_OPTS, value: "-Xms{{ elasticsearch_heap }} -Xmx{{ elasticsearch_heap }}" }
+          ports:
+            - containerPort: 9200
+          readinessProbe:
+            httpGet: { path: "/_cluster/health?local=true", port: 9200 }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 200m, memory: 700Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          volumeMounts:
+            - { name: data, mountPath: /usr/share/elasticsearch/data }
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticsearch
+  namespace: {{ logging_namespace }}
+spec:
+  selector: { app: elasticsearch }
+  ports:
+    - port: 9200
+      targetPort: 9200
+---
+# ------------------------------------------------------------- Logstash
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logstash-pipeline
+  namespace: {{ logging_namespace }}
+data:
+  logstash.conf: |
+    {{ lookup('file', 'logstash.conf') | indent(4) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logstash
+  namespace: {{ logging_namespace }}
+  labels: { app: logstash, app.kubernetes.io/part-of: kavora }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: logstash }
+  template:
+    metadata:
+      labels: { app: logstash }
+      annotations:
+        kavora/pipeline-hash: "{{ lookup('file', 'logstash.conf') | hash('md5') }}"
+    spec:
+      containers:
+        - name: logstash
+          image: docker.elastic.co/logstash/logstash:{{ elk_version }}
+          env:
+            - { name: LS_JAVA_OPTS, value: "-Xms{{ logstash_heap }} -Xmx{{ logstash_heap }}" }
+            - { name: PIPELINE_WORKERS, value: "1" }
+            - { name: PIPELINE_ECS_COMPATIBILITY, value: disabled }
+            - { name: XPACK_MONITORING_ENABLED, value: "false" }
+            - { name: ELASTICSEARCH_URL, value: "http://elasticsearch.{{ logging_namespace }}.svc.cluster.local:9200" }
+          ports:
+            - containerPort: 5000
+          readinessProbe:
+            tcpSocket: { port: 5000 }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 450Mi }
+            limits: { cpu: "1", memory: 700Mi }
+          volumeMounts:
+            - { name: pipeline, mountPath: /usr/share/logstash/pipeline }
+      volumes:
+        - name: pipeline
+          configMap: { name: logstash-pipeline }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: logstash
+  namespace: {{ logging_namespace }}
+spec:
+  selector: { app: logstash }
+  ports:
+    - port: 5000
+      targetPort: 5000
+      name: tcp-json
+---
+# ------------------------------------------------------------- Kibana
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kibana
+  namespace: {{ logging_namespace }}
+  labels: { app: kibana, app.kubernetes.io/part-of: kavora }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: kibana }
+  template:
+    metadata:
+      labels: { app: kibana }
+    spec:
+      containers:
+        - name: kibana
+          image: docker.elastic.co/kibana/kibana:{{ elk_version }}
+          env:
+            - { name: ELASTICSEARCH_HOSTS, value: '["http://elasticsearch.{{ logging_namespace }}.svc.cluster.local:9200"]' }
+            - { name: NODE_OPTIONS, value: "--max-old-space-size=512" }
+            - { name: TELEMETRY_OPTIN, value: "false" }
+          ports:
+            - containerPort: 5601
+          readinessProbe:
+            httpGet: { path: /api/status, port: 5601 }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 500Mi }
+            limits: { cpu: "1", memory: 900Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kibana
+  namespace: {{ logging_namespace }}
+spec:
+  type: NodePort
+  selector: { app: kibana }
+  ports:
+    - port: 5601
+      targetPort: 5601
+      nodePort: {{ kibana_node_port }}

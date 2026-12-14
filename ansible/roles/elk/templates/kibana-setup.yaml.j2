@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kibana-setup-files
+  namespace: {{ logging_namespace }}
+data:
+  kibana-setup.sh: |
+    {{ lookup('file', 'kibana-setup.sh') | indent(4) }}
+  index-template.json: |
+    {{ lookup('file', 'index-template.json') | indent(4) }}
+  kibana-objects.ndjson: |
+    {{ lookup('file', 'kibana-objects.ndjson') | indent(4) }}
+---
+# Re-runs automatically whenever the dashboard definition changes (name = content hash)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kibana-setup-{{ kibana_setup_hash }}
+  namespace: {{ logging_namespace }}
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 1200
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: setup
+          image: curlimages/curl:8.10.1
+          command: ["/bin/sh", "/setup/kibana-setup.sh"]
+          env:
+            - { name: ELASTICSEARCH_URL, value: "http://elasticsearch.{{ logging_namespace }}.svc.cluster.local:9200" }
+            - { name: KIBANA_URL, value: "http://kibana.{{ logging_namespace }}.svc.cluster.local:5601" }
+          volumeMounts:
+            - { name: files, mountPath: /setup }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+      volumes:
+        - name: files
+          configMap: { name: kibana-setup-files }

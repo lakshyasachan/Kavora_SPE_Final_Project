@@ -1,0 +1,22 @@
+---
+- name: Deploy Elasticsearch, Logstash and Kibana
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    template: elk.yaml.j2
+
+- name: Compute dashboard definition hash
+  ansible.builtin.set_fact:
+    kibana_setup_hash: >-
+      {{ (lookup('file', 'kibana-objects.ndjson') ~ lookup('file', 'index-template.json')
+          ~ lookup('file', 'kibana-setup.sh')) | hash('md5') | truncate(10, true, '') }}
+
+- name: Import index template and Kibana dashboard (Kubernetes Job)
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    template: kibana-setup.yaml.j2
+
+- name: Wait for Logstash to accept logs
+  ansible.builtin.command: kubectl -n {{ logging_namespace }} rollout status deployment/logstash --timeout=600s
+  changed_when: false
