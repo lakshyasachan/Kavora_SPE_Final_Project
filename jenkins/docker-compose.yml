@@ -2,7 +2,7 @@
 # Kavora delivery platform: Jenkins CI/CD + a gateway into the minikube cluster.
 #   docker compose -f jenkins/docker-compose.yml up -d --build
 #
-#   Jenkins            http://localhost:8080
+#   Jenkins            http://localhost:8090   (JENKINS_PORT in .env)
 #   Kavora dashboard   http://localhost:8000   (-> NodePort 30080, survives rolling updates)
 #   Kibana             http://localhost:5601   (-> NodePort 30601)
 #   Vault UI           http://localhost:8200   (-> NodePort 30820)
@@ -23,7 +23,8 @@ services:
       KUBECONFIG: /kube/config
       KAVORA_SECRETS_DIR: /var/jenkins_home/kavora-secrets
     ports:
-      - "8080:8080"
+      # 8090 on the host: a native WSL Jenkins often already owns 8080
+      - "${JENKINS_PORT:-8090}:8080"
     volumes:
       - jenkins_home:/var/jenkins_home
       - /var/run/docker.sock:/var/run/docker.sock
